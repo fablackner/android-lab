@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Start the Android 16 emulator without a window and wait until it has booted. Root: adb -s emulator-5554 root
+set -euo pipefail
+AVD=android-16
+[ -w /dev/kvm ] || { echo "The emulator needs /dev/kvm." >&2; exit 1; }
+if ! adb -s emulator-5554 get-state >/dev/null 2>&1; then
+    [ -d "$ANDROID_AVD_HOME/$AVD.avd" ] || {
+        mkdir -p "$ANDROID_AVD_HOME"
+        avdmanager create avd -n $AVD -k "system-images;android-36;google_apis;x86_64" -d pixel_7 </dev/null
+    }
+    setsid nohup emulator -avd $AVD -port 5554 -no-window -no-audio -gpu swiftshader </dev/null >/tmp/emu.log 2>&1 &
+fi
+timeout 300 adb -s emulator-5554 wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done' ||
+    { tail -20 /tmp/emu.log >&2; exit 1; }
+echo emulator-5554

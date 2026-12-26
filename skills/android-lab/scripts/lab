@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Run a command in one of the two Android labs, in the current directory.
+#   lab app gradle assembleDebug     build, install and test apps
+#   lab root magiskboot unpack ...   boot images, firmware, reverse engineering
+#   lab app                          interactive shell
+#   lab app --rebuild                rebuild the image after a change to its Dockerfile
+# The first call builds the image. A lab keeps running, so what you install with sudo apt stays until the next rebuild.
+set -euo pipefail
+
+SKILL="$(dirname "$(dirname "$(readlink -f "$0")")")"
+PROJECTS="${ANDROID_LAB_PROJECTS:-$HOME/projects}"
+PROJECTS="${PROJECTS%/}"
+KIND="${1:-}"
+NAME="android-lab-$KIND"
+[ -n "$KIND" ] && [ -f "$SKILL/$KIND/Dockerfile" ] || { sed -n '2,7s/^# //p' "$0"; exit 1; }
+shift
+
+build() { docker build --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" -t "$NAME" "$SKILL/$KIND"; }
+
+if [ "${1:-}" = --rebuild ]; then
+    build
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    exit
+fi
+
+if [[ "$PWD/" != "$PROJECTS/"* && "$PWD/" != /tmp/* ]]; then
+    echo "The lab only sees $PROJECTS and /tmp. To use another folder, set ANDROID_LAB_PROJECTS and run: docker rm -f $NAME" >&2
+    exit 1
+fi
+
+if ! docker start "$NAME" >/dev/null 2>&1; then
+    docker image inspect "$NAME" >/dev/null 2>&1 || build
+    mkdir -p "$PROJECTS" # Docker would create it as root
+    KVM=()
+    [ -e /dev/kvm ] && KVM=(--device /dev/kvm --group-add "$(stat -c %g /dev/kvm)")
+    # USB (major 189) works through replugging. The host network shares one adb server with the host.
+    # android-adb-keys holds the adb key and the debug.keystore that signs debug builds.
+    docker run -d --init --name "$NAME" \
+        --net=host --add-host "$(uname -n):127.0.0.1" \
+        "${KVM[@]}" \
+        -v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule='c 189:* rmw' \
+        -v android-lab-home:/home/ubuntu \
+        -v android-adb-keys:/home/ubuntu/.android \
+        -v "$PROJECTS:$PROJECTS" -v /tmp:/tmp \
+        "$NAME" >/dev/null
+fi
+
+TTY=(-i)
+[ -t 0 ] && [ -t 1 ] && TTY=(-it)
+# docker exec can start with umask 0, which would make every new file world-writable.
+exec docker exec "${TTY[@]}" -e ANDROID_SERIAL -w "$PWD" "$NAME" sh -c 'umask 022; exec "$@"' sh "${@:-bash}"
